@@ -106,6 +106,37 @@ it("classifies transport failures and navigation without an HTTP response", asyn
   }
 });
 
+it("reports an HTTP error when headed Chromium rejects an empty error document", async () => {
+  const processor = new WebContentProcessor({ timeout: 500, waitUntil: "load" });
+  const url = base + "/404";
+  const mainFrame = {};
+  let listener;
+  const response = {
+    request: () => ({ isNavigationRequest: () => true }),
+    frame: () => mainFrame,
+    status: () => 404,
+    statusText: () => "Not Found",
+    ok: () => false,
+    headers: () => ({ "content-type": "text/html" }),
+    url: () => url,
+    async text() { return ""; },
+  };
+  const { result } = await processor.processPageContent({
+    setDefaultTimeout() {},
+    on(_event, handler) { listener = handler; },
+    off() {},
+    mainFrame: () => mainFrame,
+    url: () => "about:blank",
+    async goto() {
+      listener(response);
+      throw new Error("net::ERR_HTTP_RESPONSE_CODE_FAILURE");
+    },
+  }, url);
+  assert.equal(result.statusCode, 404);
+  assert.equal(result.finalUrl, url);
+  assert.deepEqual(result.error, { type: "HTTP_ERROR", message: "HTTP 404 Not Found" });
+});
+
 it("uses Chromium's native identity and the configured locale and timezone", async () => {
   const locale = process.env.BROWSER_LOCALE;
   const timezone = process.env.BROWSER_TIMEZONE;

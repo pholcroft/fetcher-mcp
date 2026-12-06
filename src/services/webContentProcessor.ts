@@ -13,6 +13,7 @@ function navigationError(error: unknown): FetchError {
   const detail = describeError(error);
   let type: FetchError["type"] = "NAVIGATION_ERROR";
   if (error instanceof errors.TimeoutError) type = "TIMEOUT";
+  else if (detail.includes("ERR_HTTP_RESPONSE_CODE_FAILURE")) type = "HTTP_ERROR";
   else if (detail.includes("ERR_TOO_MANY_REDIRECTS")) type = "REDIRECT_LOOP";
   else if (/ERR_(?:NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED|DNS_)/.test(detail)) type = "DNS_ERROR";
   else if (/ERR_(?:CERT_|SSL_|TLS_)/.test(detail)) type = "TLS_ERROR";
@@ -79,7 +80,7 @@ export class WebContentProcessor {
       result.statusCode = status;
       result.statusText = response.statusText() || STATUS_CODES[status] || "";
       result.contentType = response.headers()["content-type"] ?? null;
-      if (!response.ok() && !result.error) {
+      if (!response.ok() && (!result.error || result.error.type === "HTTP_ERROR")) {
         result.error = {
           type: "HTTP_ERROR",
           message: `HTTP ${status} ${result.statusText}`.trimEnd(),
