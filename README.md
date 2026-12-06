@@ -91,7 +91,10 @@ Chromium supplies its native user agent, platform and client hints. The context 
 | --- | --- | --- |
 | `BROWSER_LOCALE` | `en-GB` | Browser locale and language preference |
 | `BROWSER_TIMEZONE` | `Europe/London` | Browser JavaScript timezone |
+| `BROWSER_HEADLESS` | `true` | Set to `false` to run regular Chromium in headed mode while still closing the browser after each fetch |
 | `FETCHER_MCP_ENABLE_BROWSER_INSTALL` | `true` | Set to `false` to omit the runtime browser installer from MCP and REST |
+
+Headed mode uses Chromium's native `Chrome/…` user-agent. It needs the full Chromium installation and a display. On a Linux server, run Fetcher under `xvfb-run` to provide a virtual display.
 
 ## Configuration MCP
 
