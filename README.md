@@ -34,6 +34,7 @@ Use code `JAEJAE`: 10% off residential proxies. [Get your proxies now →](https
 - **Flexible Output Format**: Supports both HTML and Markdown output formats, making it easy to integrate with various downstream applications.
 
 - **Parallel Processing**: The `fetch_urls` tool enables concurrent fetching of multiple URLs, significantly improving efficiency for batch operations.
+- **HTTP Results**: Reports the final URL, HTTP status, response type and timing. Batch responses keep successful results when another URL fails.
 
 - **Resource Optimization**: Automatically blocks unnecessary resources (images, stylesheets, fonts, media) to reduce bandwidth usage and improve performance.
 
@@ -82,6 +83,16 @@ Run with the `--debug` option to show the browser window for debugging:
 npx -y fetcher-mcp --debug
 ```
 
+### Browser settings
+
+Chromium supplies its native user agent, platform and client hints. The context verifies TLS certificates and uses these settings.
+
+| Environment variable | Default | Purpose |
+| --- | --- | --- |
+| `BROWSER_LOCALE` | `en-GB` | Browser locale and language preference |
+| `BROWSER_TIMEZONE` | `Europe/London` | Browser JavaScript timezone |
+| `FETCHER_MCP_ENABLE_BROWSER_INSTALL` | `true` | Set to `false` to omit the runtime browser installer from MCP and REST |
+
 ## Configuration MCP
 
 Configure this MCP server in Claude Desktop:
@@ -103,45 +114,10 @@ On Windows: `%APPDATA%/Claude/claude_desktop_config.json`
 
 ## Docker Deployment
 
-### Running with Docker
+Build the image from this checkout with the included Compose file. It installs Chromium at build time and disables the runtime installer.
 
 ```bash
-docker run -p 3000:3000 ghcr.io/jae-jae/fetcher-mcp:latest
-```
-
-### Deploying with Docker Compose
-
-Create a `docker-compose.yml` file:
-
-```yaml
-version: "3.8"
-
-services:
-  fetcher-mcp:
-    image: ghcr.io/jae-jae/fetcher-mcp:latest
-    container_name: fetcher-mcp
-    restart: unless-stopped
-    ports:
-      - "3000:3000"
-    environment:
-      - NODE_ENV=production
-    # Using host network mode on Linux hosts can improve browser access efficiency
-    # network_mode: "host"
-    volumes:
-      # For Playwright, may need to share certain system paths
-      - /tmp:/tmp
-    # Health check
-    healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-```
-
-Then run:
-
-```bash
-docker-compose up -d
+docker compose up --build -d
 ```
 
 ## Features
@@ -158,7 +134,7 @@ docker-compose up -d
     - `maxLength`: Maximum length of returned content (in characters), default is no limit
     - `returnHtml`: Whether to return HTML content instead of Markdown, default is false
     - `returnText`: Whether to return plain text (`innerText` of the page body) instead of Markdown. Skips Readability extraction and Markdown conversion. Default is false. When omitted, the response is the same Markdown output as before
-    - `waitForNavigation`: Whether to wait for additional navigation after initial page load (useful for sites with anti-bot verification), default is false
+    - `waitForNavigation`: Whether to wait for an additional navigation after the initial response. Default is false
     - `navigationTimeout`: Maximum time to wait for additional navigation in milliseconds, default is 10000 (10 seconds)
     - `disableMedia`: Whether to disable media resources (images, stylesheets, fonts, media), default is true
     - `debug`: Whether to enable debug mode (showing browser window), overrides the --debug command line flag if specified
@@ -173,18 +149,26 @@ docker-compose up -d
 - `browser_install` - Install Playwright Chromium browser binary automatically
 
   - Installs required Chromium browser binary when not available
-  - Automatically suggested when browser installation errors occur
+  - Available when runtime browser installation is enabled
   - Supports the following parameters:
     - `withDeps`: Install system dependencies required by Chromium browser, default is false
     - `force`: Force installation even if Chromium is already installed, default is false
+
+### MCP response format
+
+The text result keeps the title, URL and requested Markdown, HTML or plaintext. It reports errors inline and keeps available response bodies. Batch text keeps its numbered page boundaries.
+
+`fetch_url` also returns `structuredContent` with `requestedUrl`, `finalUrl`, `statusCode`, `statusText`, `success`, `contentType`, `durationMs`, `content`, and an optional `error` with a `type` and `message`. `fetch_urls` returns the same shape for each URL in `structuredContent.results`, in request order. Success means a 2xx response was processed without a fetch error. Fields that require an HTTP response are null when none was received. Transport errors distinguish timeout, DNS, TLS, connection and redirect failures.
+
+Run `npm test` to exercise these cases against local HTTP fixtures with Chromium, including browser identity and overlapping MCP sessions.
 
 ## Tips
 
 ### Handling Special Website Scenarios
 
-#### Dealing with Anti-Crawler Mechanisms
+#### Handling additional navigations
 
-- **Wait for Complete Loading**: For websites using CAPTCHA, redirects, or other verification mechanisms, include in your prompt:
+- **Wait for a second navigation**: For websites that load a new document after the first response, include in your prompt:
 
   ```
   Please wait for the page to fully load

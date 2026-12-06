@@ -2,13 +2,16 @@ version: "3.8"
 
 services:
   fetcher-mcp:
-    image: ghcr.io/jae-jae/fetcher-mcp:latest
+    build: .
     container_name: fetcher-mcp
     restart: unless-stopped
     ports:
       - "3000:3000"
     environment:
       - NODE_ENV=production
+      - BROWSER_LOCALE=${BROWSER_LOCALE:-en-GB}
+      - BROWSER_TIMEZONE=${BROWSER_TIMEZONE:-Europe/London}
+      - FETCHER_MCP_ENABLE_BROWSER_INSTALL=false
     # Using host network mode can improve browser access efficiency
     # network_mode: "host" # Use on Linux hosts for better performance
     volumes:

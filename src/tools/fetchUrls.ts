@@ -1,9 +1,10 @@
 import { Browser, Page } from "playwright";
 import { WebContentProcessor } from "../services/webContentProcessor.js";
 import { BrowserService } from "../services/browserService.js";
-import { FetchOptions, FetchResult } from "../types/index.js";
+import { FetchOptions } from "../types/index.js";
+import { describeError, failedFetch, fetchResultSchema, renderFetchText } from "../utils/fetchResult.js";
 import { logger } from "../utils/logger.js";
-import { validateUrlsProtocol } from "../utils/urlValidator.js";
+import { validateUrlProtocol } from "../utils/urlValidator.js";
 
 function escapePageBoundaryMarkers(content: string): string {
   return content.replace(/\[webpage\s+\d+\s+(?:begin|end)\]/gi, (marker) =>
@@ -60,7 +61,7 @@ export const fetchUrlsTool = {
       waitForNavigation: {
         type: "boolean",
         description:
-          "Whether to wait for additional navigation after initial page load (useful for sites with anti-bot verification), default is false",
+          "Whether to wait for an additional page navigation after the initial response, default is false",
       },
       navigationTimeout: {
         type: "number",
@@ -80,6 +81,11 @@ export const fetchUrlsTool = {
     },
     required: ["urls"],
   },
+  outputSchema: {
+    type: "object" as const,
+    properties: { results: { type: "array", items: fetchResultSchema } },
+    required: ["results"],
+  },
   annotations: {
     title: "Fetch URLs",
     readOnlyHint: true,
@@ -90,13 +96,11 @@ export const fetchUrlsTool = {
  * Implementation of the fetch_urls tool
  */
 export async function fetchUrls(args: any) {
-  const urls = (args?.urls as string[]) || [];
+  const started = performance.now();
+  const urls: unknown[] = args?.urls;
   if (!urls || !Array.isArray(urls) || urls.length === 0) {
     throw new Error("URLs parameter is required and must be a non-empty array");
   }
-
-  // Validate all URLs protocols for security (only allow HTTP and HTTPS)
-  validateUrlsProtocol(urls);
 
   const options: FetchOptions = {
     timeout: Number(args?.timeout) || 30000,
@@ -124,53 +128,56 @@ export async function fetchUrls(args: any) {
 
   let browser: Browser | null = null;
   try {
-    // Create a stealth browser with anti-detection measures
     browser = await browserService.createBrowser();
-
-    // Create a stealth browser context
-    const { context, viewport } = await browserService.createContext(browser);
-
+    const context = await browserService.createContext(browser);
     const processor = new WebContentProcessor(options, "[FetchURLs]");
 
     const results = await Promise.all(
-      urls.map(async (url, index) => {
-        // Create a new page with human-like behavior
-        const page = await browserService.createPage(context, viewport);
-
+      urls.map(async (url) => {
+        let requestedUrl: string;
         try {
-          const result = await processor.processPageContent(page, url);
-          return { index, ...result } as FetchResult;
+          if (typeof url !== "string") throw new Error("URL must be a string");
+          requestedUrl = validateUrlProtocol(url);
+        } catch (error) {
+          return {
+            title: "Error",
+            result: failedFetch(typeof url === "string" ? url : "", started, {
+              type: "INVALID_URL", message: describeError(error),
+            }),
+          };
+        }
+
+        let page: Page | null = null;
+        try {
+          page = await context.newPage();
+          return await processor.processPageContent(page, requestedUrl, started);
+        } catch (error) {
+          return {
+            title: "Error",
+            result: failedFetch(requestedUrl, started, {
+              type: "FETCH_ERROR", message: describeError(error),
+            }),
+          };
         } finally {
-          if (!browserService.isInDebugMode()) {
-            await page
-              .close()
-              .catch((e) => logger.error(`Failed to close page: ${e.message}`));
-          } else {
-            logger.debug(`Page kept open for debugging. URL: ${url}`);
-          }
+          await browserService.cleanup(null, page);
         }
       }),
     );
 
-    results.sort((a, b) => (a.index || 0) - (b.index || 0));
     const combinedResults = results
       .map(
-        (result, i) =>
-          `[webpage ${i + 1} begin]\n${escapePageBoundaryMarkers(result.content)}\n[webpage ${i + 1} end]`,
+        ({ result, title }, i) =>
+          `[webpage ${i + 1} begin]\n${escapePageBoundaryMarkers(renderFetchText(result, title))}\n[webpage ${i + 1} end]`,
       )
       .join("\n\n");
 
     return {
       content: [{ type: "text", text: combinedResults }],
+      structuredContent: { results: results.map(({ result }) => result) },
     };
   } finally {
-    // Clean up browser resources
-    if (!browserService.isInDebugMode()) {
-      if (browser)
-        await browser
-          .close()
-          .catch((e) => logger.error(`Failed to close browser: ${e.message}`));
-    } else {
+    await browserService.cleanup(browser, null);
+    if (browserService.isInDebugMode()) {
       logger.debug(`Browser kept open for debugging. URLs: ${urls.join(", ")}`);
     }
   }

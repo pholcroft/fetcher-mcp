@@ -45,13 +45,13 @@ export class HttpTransportProvider implements TransportProvider {
    * Connect server to HTTP transport
    * @param server MCP server instance
    */
-  async connect(server: Server): Promise<void> {
+  async connect(createServer: () => Server): Promise<void> {
     logger.info(
       `[Transport] Connecting server using HTTP transport, listening on ${this.host}:${this.port}`
     );
 
     // Initialize Express routes
-    this.setupRoutes(server);
+    this.setupRoutes(createServer);
 
     // Start HTTP server
     return new Promise((resolve) => {
@@ -107,12 +107,12 @@ export class HttpTransportProvider implements TransportProvider {
 
   /**
    * Set up Express routes
-   * @param mcpServer MCP server instance
+   * @param createServer Factory for a new MCP server instance
    */
-  private setupRoutes(mcpServer: Server): void {
+  private setupRoutes(createServer: () => Server): void {
     // Streamable HTTP endpoint (modern MCP clients)
     this.app.post("/mcp", async (req: Request, res: Response) => {
-      await this.handleStreamableHttpRequest(mcpServer, req, res);
+      await this.handleStreamableHttpRequest(createServer, req, res);
     });
 
     // Handle GET requests (server-to-client notifications)
@@ -127,7 +127,7 @@ export class HttpTransportProvider implements TransportProvider {
 
     // SSE endpoint (legacy MCP clients)
     this.app.get("/sse", async (req: Request, res: Response) => {
-      await this.handleSseRequest(mcpServer, req, res);
+      await this.handleSseRequest(createServer, req, res);
     });
 
     // SSE message endpoint (legacy MCP clients)
@@ -163,7 +163,7 @@ export class HttpTransportProvider implements TransportProvider {
    * Handle Streamable HTTP requests
    */
   private async handleStreamableHttpRequest(
-    server: Server,
+    createServer: () => Server,
     req: Request,
     res: Response
   ): Promise<void> {
@@ -200,7 +200,7 @@ export class HttpTransportProvider implements TransportProvider {
         };
 
         // Connect to MCP server
-        await server.connect(transport);
+        await createServer().connect(transport);
       } else {
         // Invalid request
         logger.error(
@@ -267,7 +267,7 @@ export class HttpTransportProvider implements TransportProvider {
    * Handle SSE requests (legacy clients)
    */
   private async handleSseRequest(
-    server: Server,
+    createServer: () => Server,
     req: Request,
     res: Response
   ): Promise<void> {
@@ -281,7 +281,7 @@ export class HttpTransportProvider implements TransportProvider {
         delete this.transports.sse[transport.sessionId];
       });
 
-      await server.connect(transport);
+      await createServer().connect(transport);
     } catch (error: any) {
       logger.error(`[Transport] Error handling SSE request: ${error.message}`);
       if (!res.headersSent) {

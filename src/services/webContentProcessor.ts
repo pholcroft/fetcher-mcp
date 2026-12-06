@@ -1,249 +1,132 @@
+import { STATUS_CODES } from "node:http";
 import { JSDOM, VirtualConsole } from "jsdom";
 import { Readability } from "@mozilla/readability";
 import TurndownService from "turndown";
 // @ts-ignore
 import { gfm } from "turndown-plugin-gfm";
-import { FetchOptions, FetchResult } from "../types/index.js";
+import { errors, Page, Response } from "playwright";
+import { FetchError, FetchOptions, FetchResult } from "../types/index.js";
+import { describeError, emptyFetchResult } from "../utils/fetchResult.js";
 import { logger } from "../utils/logger.js";
 
-export class WebContentProcessor {
-  private options: FetchOptions;
-  private logPrefix: string;
-
-  constructor(options: FetchOptions, logPrefix: string = "") {
-    this.options = options;
-    this.logPrefix = logPrefix;
+function navigationError(error: unknown): FetchError {
+  const detail = describeError(error);
+  let type: FetchError["type"] = "NAVIGATION_ERROR";
+  if (error instanceof errors.TimeoutError) type = "TIMEOUT";
+  else if (detail.includes("ERR_TOO_MANY_REDIRECTS")) type = "REDIRECT_LOOP";
+  else if (/ERR_(?:NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED|DNS_)/.test(detail)) type = "DNS_ERROR";
+  else if (/ERR_(?:CERT_|SSL_|TLS_)/.test(detail)) type = "TLS_ERROR";
+  else if (/ERR_(?:CONNECTION_|ADDRESS_UNREACHABLE|INTERNET_DISCONNECTED|NETWORK_|EMPTY_RESPONSE)/.test(detail)) {
+    type = "CONNECTION_ERROR";
   }
+  return { type, message: `Failed to navigate: ${detail}` };
+}
 
-  async processPageContent(page: any, url: string): Promise<FetchResult> {
+export class WebContentProcessor {
+  constructor(private readonly options: FetchOptions, private readonly logPrefix = "") {}
+
+  async processPageContent(
+    page: Page, requestedUrl: string, started = performance.now(),
+  ): Promise<{ result: FetchResult; title: string }> {
+    const result = emptyFetchResult(requestedUrl);
+    let title = "Error";
+    let response: Response | null = null;
+    let latest: Response | null = null;
+    const recordResponse = (candidate: Response) => {
+      // A document response can be available even if the page load times out.
+      if (candidate.request().isNavigationRequest() &&
+          candidate.frame() === page.mainFrame() &&
+          !(candidate.status() >= 300 && candidate.status() < 400 &&
+            candidate.headers()["location"])) {
+        latest = candidate;
+      }
+    };
+    page.on("response", recordResponse);
     try {
-      // Set timeout
       page.setDefaultTimeout(this.options.timeout);
-
-      // Navigate to URL
-      logger.info(`${this.logPrefix} Navigating to URL: ${url}`);
       try {
-        await page.goto(url, {
+        response = await page.goto(requestedUrl, {
           timeout: this.options.timeout,
           waitUntil: this.options.waitUntil,
         });
-      } catch (gotoError: any) {
-        // If it's a timeout error, try to retrieve page content
-        if (gotoError.message.includes("Timeout") || gotoError.message.includes("timeout")) {
-          logger.warn(`${this.logPrefix} Navigation timeout: ${gotoError.message}. Attempting to retrieve content anyway...`);
-          
-          // Try to retrieve page content
-          try {
-            if (this.options.returnText) {
-              return await this.extractInnerText(page, url);
-            }
-
-            // Directly get page information without waiting for page stability
-            const { pageTitle, html } = await this.safelyGetPageInfo(page, url);
-
-            // If content is retrieved, process and return it
-            if (html && html.trim().length > 0) {
-              logger.info(`${this.logPrefix} Successfully retrieved content despite timeout, length: ${html.length}`);
-
-              const processedContent = await this.processContent(html, url);
-              const formattedContent = `Title: ${pageTitle}\nURL: ${url}\nContent:\n\n${processedContent}`;
-
-              return {
-                success: true,
-                content: formattedContent,
-              };
-            }
-          } catch (retrieveError: any) {
-            logger.error(`${this.logPrefix} Failed to retrieve content after timeout: ${retrieveError.message}`);
-          }
-        }
-        
-        // If unable to retrieve content or it's not a timeout error, continue to throw the original error
-        throw gotoError;
+      } catch (error) {
+        result.error = navigationError(error);
+        response = latest;
       }
 
-      // Handle possible anti-bot verification and redirection
-      if (this.options.waitForNavigation) {
-        logger.info(
-          `${this.logPrefix} Waiting for possible navigation/redirection...`
-        );
-
+      if (response && this.options.waitForNavigation && !result.error) {
         try {
-          // Create a promise to wait for page navigation events
-          const navigationPromise = page.waitForNavigation({
+          response = await page.waitForNavigation({
             timeout: this.options.navigationTimeout,
             waitUntil: this.options.waitUntil,
-          });
-
-          // Set a timeout
-          const timeoutPromise = new Promise((_, reject) => {
-            setTimeout(() => {
-              reject(new Error("Navigation timeout"));
-            }, this.options.navigationTimeout);
-          });
-
-          // Wait for navigation event or timeout, whichever occurs first
-          await Promise.race([navigationPromise, timeoutPromise])
-            .then(() => {
-              logger.info(
-                `${this.logPrefix} Page navigated/redirected successfully`
-              );
-            })
-            .catch((e) => {
-              // If timeout occurs but page may have already loaded, we can continue
-              logger.warn(
-                `${this.logPrefix} No navigation occurred or navigation timeout: ${e.message}`
-              );
-            });
-        } catch (navError: any) {
-          logger.error(
-            `${this.logPrefix} Error waiting for navigation: ${navError.message}`
-          );
-          // Continue processing the page even if there are navigation issues
+          }) ?? response;
+        } catch (error) {
+          if (!(error instanceof errors.TimeoutError)) {
+            result.error = navigationError(error);
+          }
         }
       }
 
-      // Wait for the page to stabilize before getting content
-      await this.ensurePageStability(page);
-
-      if (this.options.returnText) {
-        // Await so extraction errors reach the catch below and remain per-page failures.
-        return await this.extractInnerText(page, url);
+      const landed = page.url();
+      const pageIsHttp = landed.startsWith("https://") || landed.startsWith("http://");
+      result.finalUrl = pageIsHttp ? landed : response?.url() ?? null;
+      if (!response) {
+        result.error ??= { type: "NO_HTTP_RESPONSE", message: "Navigation returned no HTTP response." };
+        return { result, title };
       }
 
-      // Safely retrieve page title and content
-      const { pageTitle, html } = await this.safelyGetPageInfo(page, url);
-
-      if (!html) {
-        logger.warn(`${this.logPrefix} Browser returned empty content`);
-        return {
-          success: false,
-          content: `Title: Error\nURL: ${url}\nContent:\n\n<error>Failed to retrieve web page content: Browser returned empty content</error>`,
-          error: "Browser returned empty content",
+      const status = response.status();
+      result.statusCode = status;
+      result.statusText = response.statusText() || STATUS_CODES[status] || "";
+      result.contentType = response.headers()["content-type"] ?? null;
+      if (!response.ok() && !result.error) {
+        result.error = {
+          type: "HTTP_ERROR",
+          message: `HTTP ${status} ${result.statusText}`.trimEnd(),
         };
       }
 
-      logger.info(
-        `${this.logPrefix} Successfully retrieved web page content, length: ${html.length}`
-      );
-
-      const processedContent = await this.processContent(html, url);
-
-      // Format the response
-      const formattedContent = `Title: ${pageTitle}\nURL: ${url}\nContent:\n\n${processedContent}`;
-
-      return {
-        success: true,
-        content: formattedContent,
-      };
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : "Unknown error";
-      logger.error(`${this.logPrefix} Error: ${errorMessage}`);
-
-      return {
-        success: false,
-        content: `Title: Error\nURL: ${url}\nContent:\n\n<error>Failed to retrieve web page content: ${errorMessage}</error>`,
-        error: errorMessage,
-      };
-    }
-  }
-
-  // Added method: Ensure page stability
-  private async ensurePageStability(page: any): Promise<void> {
-    try {
-      // Check if there are ongoing network requests or navigation
-      await page.waitForFunction(
-        () => {
-          return window.document.readyState === 'complete';
-        }, 
-        { timeout: this.options.timeout }
-      );
-      
-      // Wait an extra short time to ensure page stability
-      await page.waitForTimeout(500);
-      
-      logger.info(`${this.logPrefix} Page has stabilized`);
-    } catch (error) {
-      logger.warn(`${this.logPrefix} Error ensuring page stability: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-
-  // Added method: Safely get page information (title and HTML content)
-  private async safelyGetPageInfo(page: any, url: string, retries = 3): Promise<{pageTitle: string, html: string}> {
-    let pageTitle = "Untitled";
-    let html = "";
-    let attempt = 0;
-    
-    while (attempt < retries) {
       try {
-        attempt++;
-        
-        // Get page title
-        pageTitle = await page.title();
-        logger.info(`${this.logPrefix} Page title: ${pageTitle}`);
-        
-        // Get HTML content
-        html = await page.content();
-        
-        // If successfully retrieved, exit the loop
-        return { pageTitle, html };
-        
-      } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        
-        // Check if it's an "execution context was destroyed" error
-        if (errorMessage.includes("Execution context was destroyed") && attempt < retries) {
-          logger.warn(`${this.logPrefix} Context destroyed, waiting for navigation to complete (attempt ${attempt}/${retries})...`);
-          
-          // Wait for page to stabilize
-          await new Promise(resolve => setTimeout(resolve, 1000));
-          await this.ensurePageStability(page);
-          
-          // If it's the last retry attempt, log the error but continue
-          if (attempt === retries) {
-            logger.error(`${this.logPrefix} Failed to get page info after ${retries} attempts`);
-          }
-        } else {
-          // Other errors, log and rethrow
-          logger.error(`${this.logPrefix} Error getting page info: ${errorMessage}`);
-          throw error;
+        if (pageIsHttp) {
+          const pageTitle = await page.title();
+          result.content = this.options.returnText
+            ? this.truncate(await page.innerText("body"))
+            : this.processContent(await page.content(), landed, this.options.extractContent && response.ok());
+          title = pageTitle || (result.error ? "Error" : "Untitled");
         }
+        // Preserve error bodies even when Chromium cannot render a readable document.
+        if (!response.ok() && !result.content.trim()) {
+          result.content = this.truncate(await response.text());
+        }
+      } catch (error) {
+        if (!response.ok()) {
+          result.content = this.truncate(await response.text().catch(() => ""));
+        }
+        result.error ??= {
+          type: "CONTENT_ERROR",
+          message: `Failed to retrieve web page content: ${describeError(error)}`,
+        };
       }
+      result.success = response.ok() && !result.error;
+      return { result, title };
+    } finally {
+      page.off("response", recordResponse);
+      result.durationMs = Math.round(performance.now() - started);
     }
-    
-    return { pageTitle, html };
   }
 
-  private async extractInnerText(page: any, url: string): Promise<FetchResult> {
-    const pageTitle = await page.title();
-    let text = await page.innerText('body');
-
-    logger.info(`${this.logPrefix} Retrieved innerText, length: ${text.length}`);
-
-    if (this.options.maxLength > 0 && text.length > this.options.maxLength) {
-      logger.info(
-        `${this.logPrefix} Content exceeds maximum length, will truncate to ${this.options.maxLength} characters`
-      );
-      text = text.substring(0, this.options.maxLength);
-    }
-
-    const formattedContent = `Title: ${pageTitle}\nURL: ${url}\nContent:\n\n${text}`;
-    return { success: true, content: formattedContent };
-  }
-
-  private async processContent(html: string, url: string): Promise<string> {
+  private processContent(html: string, url: string, extract: boolean): string {
     let contentToProcess = html;
 
     // Extract main content if needed
-    if (this.options.extractContent) {
+    if (extract) {
       logger.info(`${this.logPrefix} Extracting main content`);
       const virtualConsole = new VirtualConsole();
       const dom = new JSDOM(html, { url, virtualConsole });
       const reader = new Readability(dom.window.document);
       const article = reader.parse();
 
-      if (!article) {
+      if (!article?.content) {
         logger.warn(
           `${this.logPrefix} Could not extract main content, will use full HTML`
         );
@@ -267,17 +150,11 @@ export class WebContentProcessor {
       );
     }
 
-    // Truncate if needed
-    if (
-      this.options.maxLength > 0 &&
-      processedContent.length > this.options.maxLength
-    ) {
-      logger.info(
-        `${this.logPrefix} Content exceeds maximum length, will truncate to ${this.options.maxLength} characters`
-      );
-      processedContent = processedContent.substring(0, this.options.maxLength);
-    }
+    return this.truncate(processedContent);
+  }
 
-    return processedContent;
+  private truncate(content: string): string {
+    const maxLength = this.options.maxLength;
+    return maxLength > 0 ? content.substring(0, maxLength) : content;
   }
 }

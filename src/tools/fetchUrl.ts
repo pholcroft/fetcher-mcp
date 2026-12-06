@@ -3,6 +3,7 @@ import { WebContentProcessor } from "../services/webContentProcessor.js";
 import { BrowserService } from "../services/browserService.js";
 import { FetchOptions } from "../types/index.js";
 import { logger } from "../utils/logger.js";
+import { fetchResultSchema, renderFetchText } from "../utils/fetchResult.js";
 import { validateUrlProtocol } from "../utils/urlValidator.js";
 
 /**
@@ -52,7 +53,7 @@ export const fetchUrlTool = {
       waitForNavigation: {
         type: "boolean",
         description:
-          "Whether to wait for additional navigation after initial page load (useful for sites with anti-bot verification), default is false",
+          "Whether to wait for an additional page navigation after the initial response, default is false",
       },
       navigationTimeout: {
         type: "number",
@@ -72,6 +73,7 @@ export const fetchUrlTool = {
     },
     required: ["url"],
   },
+  outputSchema: fetchResultSchema,
   annotations: {
     title: "Fetch URL",
     readOnlyHint: true,
@@ -82,6 +84,7 @@ export const fetchUrlTool = {
  * Implementation of the fetch_url tool
  */
 export async function fetchUrl(args: any) {
+  const started = performance.now();
   const url = String(args?.url || "");
   if (!url) {
     logger.error(`URL parameter missing`);
@@ -89,7 +92,7 @@ export async function fetchUrl(args: any) {
   }
 
   // Validate URL protocol for security (only allow HTTP and HTTPS)
-  validateUrlProtocol(url);
+  const requestedUrl = validateUrlProtocol(url);
 
   const options: FetchOptions = {
     timeout: Number(args?.timeout) || 30000,
@@ -121,20 +124,14 @@ export async function fetchUrl(args: any) {
   }
 
   try {
-    // Create a stealth browser with anti-detection measures
     browser = await browserService.createBrowser();
-
-    // Create a stealth browser context
-    const { context, viewport } = await browserService.createContext(browser);
-
-    // Create a new page with human-like behavior
-    page = await browserService.createPage(context, viewport);
-
-    // Process page content
-    const result = await processor.processPageContent(page, url);
+    const context = await browserService.createContext(browser);
+    page = await context.newPage();
+    const { result, title } = await processor.processPageContent(page, requestedUrl, started);
 
     return {
-      content: [{ type: "text", text: result.content }],
+      content: [{ type: "text", text: renderFetchText(result, title) }],
+      structuredContent: { ...result },
     };
   } finally {
     // Clean up resources

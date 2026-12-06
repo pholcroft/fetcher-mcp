@@ -2,16 +2,13 @@ import { fetchUrlTool, fetchUrl } from './fetchUrl.js';
 import { fetchUrlsTool, fetchUrls } from './fetchUrls.js';
 import { browserInstallTool, browserInstall } from './browserInstall.js';
 
-// Export tool definitions
-export const tools = [
-  fetchUrlTool,
-  fetchUrlsTool,
-  browserInstallTool
-];
+// Managed deployments bake Chromium into the image and can disable runtime installation.
+const enableBrowserInstall = process.env.FETCHER_MCP_ENABLE_BROWSER_INSTALL !== "false";
+export const tools = [fetchUrlTool, fetchUrlsTool, ...(enableBrowserInstall ? [browserInstallTool] : [])];
 
 // Export tool implementations
 export const toolHandlers = {
   [fetchUrlTool.name]: fetchUrl,
   [fetchUrlsTool.name]: fetchUrls,
-  [browserInstallTool.name]: browserInstall
+  ...(enableBrowserInstall ? { [browserInstallTool.name]: browserInstall } : {}),
 };
