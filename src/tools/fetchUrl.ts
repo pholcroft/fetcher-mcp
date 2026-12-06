@@ -1,10 +1,5 @@
-import { Browser, Page } from "playwright";
-import { WebContentProcessor } from "../services/webContentProcessor.js";
-import { BrowserService } from "../services/browserService.js";
-import { FetchOptions } from "../types/index.js";
-import { logger } from "../utils/logger.js";
+import { fetchModeInput, fetchTargets, readFetchOptions } from "../services/fetchTargets.js";
 import { fetchResultSchema, renderFetchText } from "../utils/fetchResult.js";
-import { validateUrlProtocol } from "../utils/urlValidator.js";
 
 /**
  * Tool definition for fetch_url
@@ -15,6 +10,7 @@ export const fetchUrlTool = {
   inputSchema: {
     type: "object",
     properties: {
+      fetchMode: fetchModeInput,
       url: {
         type: "string",
         description:
@@ -85,60 +81,10 @@ export const fetchUrlTool = {
  */
 export async function fetchUrl(args: any) {
   const started = performance.now();
-  const url = String(args?.url || "");
-  if (!url) {
-    logger.error(`URL parameter missing`);
-    throw new Error("URL parameter is required");
-  }
-
-  // Validate URL protocol for security (only allow HTTP and HTTPS)
-  const requestedUrl = validateUrlProtocol(url);
-
-  const options: FetchOptions = {
-    timeout: Number(args?.timeout) || 30000,
-    waitUntil: String(args?.waitUntil || "load") as
-      | "load"
-      | "domcontentloaded"
-      | "networkidle"
-      | "commit",
-    extractContent: args?.extractContent !== false,
-    maxLength: Number(args?.maxLength) || 0,
-    returnHtml: args?.returnHtml === true,
-    returnText: args?.returnText === true,
-    waitForNavigation: args?.waitForNavigation === true,
-    navigationTimeout: Number(args?.navigationTimeout) || 10000,
-    disableMedia: args?.disableMedia !== false,
-    debug: args?.debug,
+  if (typeof args?.url !== "string" || !args.url.trim()) throw new Error("URL parameter is required");
+  const [{ result, title }] = await fetchTargets([args.url], readFetchOptions(args), started);
+  return {
+    content: [{ type: "text", text: renderFetchText(result, title) }],
+    structuredContent: { ...result },
   };
-
-  // Create browser service
-  const browserService = new BrowserService(options);
-
-  // Create content processor
-  const processor = new WebContentProcessor(options, "[FetchURL]");
-  let browser: Browser | null = null;
-  let page: Page | null = null;
-
-  if (browserService.isInDebugMode()) {
-    logger.debug(`Debug mode enabled for URL: ${url}`);
-  }
-
-  try {
-    browser = await browserService.createBrowser();
-    const context = await browserService.createContext(browser);
-    page = await context.newPage();
-    const { result, title } = await processor.processPageContent(page, requestedUrl, started);
-
-    return {
-      content: [{ type: "text", text: renderFetchText(result, title) }],
-      structuredContent: { ...result },
-    };
-  } finally {
-    // Clean up resources
-    await browserService.cleanup(browser, page);
-
-    if (browserService.isInDebugMode()) {
-      logger.debug(`Browser and page kept open for debugging. URL: ${url}`);
-    }
-  }
 }

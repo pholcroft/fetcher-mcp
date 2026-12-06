@@ -1,10 +1,5 @@
-import { Browser, Page } from "playwright";
-import { WebContentProcessor } from "../services/webContentProcessor.js";
-import { BrowserService } from "../services/browserService.js";
-import { FetchOptions } from "../types/index.js";
-import { describeError, failedFetch, fetchResultSchema, renderFetchText } from "../utils/fetchResult.js";
-import { logger } from "../utils/logger.js";
-import { validateUrlProtocol } from "../utils/urlValidator.js";
+import { fetchModeInput, fetchTargets, readFetchOptions } from "../services/fetchTargets.js";
+import { fetchResultSchema, renderFetchText } from "../utils/fetchResult.js";
 
 function escapePageBoundaryMarkers(content: string): string {
   return content.replace(/\[webpage\s+\d+\s+(?:begin|end)\]/gi, (marker) =>
@@ -21,6 +16,7 @@ export const fetchUrlsTool = {
   inputSchema: {
     type: "object",
     properties: {
+      fetchMode: fetchModeInput,
       urls: {
         type: "array",
         items: {
@@ -97,88 +93,15 @@ export const fetchUrlsTool = {
  */
 export async function fetchUrls(args: any) {
   const started = performance.now();
-  const urls: unknown[] = args?.urls;
-  if (!urls || !Array.isArray(urls) || urls.length === 0) {
+  if (!Array.isArray(args?.urls) || !args.urls.length) {
     throw new Error("URLs parameter is required and must be a non-empty array");
   }
-
-  const options: FetchOptions = {
-    timeout: Number(args?.timeout) || 30000,
-    waitUntil: String(args?.waitUntil || "load") as
-      | "load"
-      | "domcontentloaded"
-      | "networkidle"
-      | "commit",
-    extractContent: args?.extractContent !== false,
-    maxLength: Number(args?.maxLength) || 0,
-    returnHtml: args?.returnHtml === true,
-    returnText: args?.returnText === true,
-    waitForNavigation: args?.waitForNavigation === true,
-    navigationTimeout: Number(args?.navigationTimeout) || 10000,
-    disableMedia: args?.disableMedia !== false,
-    debug: args?.debug,
+  const pages = await fetchTargets(args.urls, readFetchOptions(args), started);
+  const text = pages.map(({ result, title }, index) =>
+    `[webpage ${index + 1} begin]\n${escapePageBoundaryMarkers(renderFetchText(result, title))}\n[webpage ${index + 1} end]`,
+  ).join("\n\n");
+  return {
+    content: [{ type: "text", text }],
+    structuredContent: { results: pages.map(({ result }) => result) },
   };
-
-  // Create browser service
-  const browserService = new BrowserService(options);
-
-  if (browserService.isInDebugMode()) {
-    logger.debug(`Debug mode enabled for URLs: ${urls.join(", ")}`);
-  }
-
-  let browser: Browser | null = null;
-  try {
-    browser = await browserService.createBrowser();
-    const context = await browserService.createContext(browser);
-    const processor = new WebContentProcessor(options, "[FetchURLs]");
-
-    const results = await Promise.all(
-      urls.map(async (url) => {
-        let requestedUrl: string;
-        try {
-          if (typeof url !== "string") throw new Error("URL must be a string");
-          requestedUrl = validateUrlProtocol(url);
-        } catch (error) {
-          return {
-            title: "Error",
-            result: failedFetch(typeof url === "string" ? url : "", started, {
-              type: "INVALID_URL", message: describeError(error),
-            }),
-          };
-        }
-
-        let page: Page | null = null;
-        try {
-          page = await context.newPage();
-          return await processor.processPageContent(page, requestedUrl, started);
-        } catch (error) {
-          return {
-            title: "Error",
-            result: failedFetch(requestedUrl, started, {
-              type: "FETCH_ERROR", message: describeError(error),
-            }),
-          };
-        } finally {
-          await browserService.cleanup(null, page);
-        }
-      }),
-    );
-
-    const combinedResults = results
-      .map(
-        ({ result, title }, i) =>
-          `[webpage ${i + 1} begin]\n${escapePageBoundaryMarkers(renderFetchText(result, title))}\n[webpage ${i + 1} end]`,
-      )
-      .join("\n\n");
-
-    return {
-      content: [{ type: "text", text: combinedResults }],
-      structuredContent: { results: results.map(({ result }) => result) },
-    };
-  } finally {
-    await browserService.cleanup(browser, null);
-    if (browserService.isInDebugMode()) {
-      logger.debug(`Browser kept open for debugging. URLs: ${urls.join(", ")}`);
-    }
-  }
 }

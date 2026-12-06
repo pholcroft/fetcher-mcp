@@ -9,10 +9,15 @@ import { FetchError, FetchOptions, FetchResult } from "../types/index.js";
 import { describeError, emptyFetchResult } from "../utils/fetchResult.js";
 import { logger } from "../utils/logger.js";
 
+function browserUnavailable(detail: string): boolean {
+  return /Target (?:crashed|page, context or browser has been closed)|ERR_INSUFFICIENT_RESOURCES|out of memory/i.test(detail);
+}
+
 function navigationError(error: unknown): FetchError {
   const detail = describeError(error);
   let type: FetchError["type"] = "NAVIGATION_ERROR";
   if (error instanceof errors.TimeoutError) type = "TIMEOUT";
+  else if (browserUnavailable(detail)) type = "BROWSER_ERROR";
   else if (detail.includes("ERR_HTTP_RESPONSE_CODE_FAILURE")) type = "HTTP_ERROR";
   else if (detail.includes("ERR_TOO_MANY_REDIRECTS")) type = "REDIRECT_LOOP";
   else if (/ERR_(?:NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED|DNS_)/.test(detail)) type = "DNS_ERROR";
@@ -103,9 +108,10 @@ export class WebContentProcessor {
         if (!response.ok()) {
           result.content = this.truncate(await response.text().catch(() => ""));
         }
+        const detail = describeError(error);
         result.error ??= {
-          type: "CONTENT_ERROR",
-          message: `Failed to retrieve web page content: ${describeError(error)}`,
+          type: browserUnavailable(detail) ? "BROWSER_ERROR" : "CONTENT_ERROR",
+          message: `Failed to retrieve web page content: ${detail}`,
         };
       }
       result.success = response.ok() && !result.error;
@@ -116,16 +122,19 @@ export class WebContentProcessor {
     }
   }
 
-  private processContent(html: string, url: string, extract: boolean): string {
+  private processContent(html: string, url: string, extract: boolean, document?: Document): string {
     let contentToProcess = html;
 
     // Extract main content if needed
     if (extract) {
       logger.info(`${this.logPrefix} Extracting main content`);
-      const virtualConsole = new VirtualConsole();
-      const dom = new JSDOM(html, { url, virtualConsole });
-      const reader = new Readability(dom.window.document);
-      const article = reader.parse();
+      const dom = document ? undefined : new JSDOM(html, { url, virtualConsole: new VirtualConsole() });
+      let article;
+      try {
+        article = new Readability(document ?? dom!.window.document).parse();
+      } finally {
+        dom?.window.close();
+      }
 
       if (!article?.content) {
         logger.warn(
@@ -152,6 +161,24 @@ export class WebContentProcessor {
     }
 
     return this.truncate(processedContent);
+  }
+
+  formatHttpContent(raw: string, url: string, contentType: string | null, success: boolean): { content: string; title: string } {
+    if (!/^(?:text\/html|application\/xhtml\+xml)\b/i.test(contentType ?? "")) {
+      return { content: this.truncate(raw), title: success ? "HTTP response" : "Error" };
+    }
+    const dom = new JSDOM(raw, { url, virtualConsole: new VirtualConsole() });
+    try {
+      const { document } = dom.window;
+      return {
+        title: document.title || (success ? "Untitled" : "Error"),
+        content: this.options.returnText
+          ? this.truncate(document.body.textContent ?? "")
+          : this.processContent(raw, url, success && this.options.extractContent, document),
+      };
+    } finally {
+      dom.window.close();
+    }
   }
 
   private truncate(content: string): string {

@@ -17,7 +17,7 @@ export class BrowserService {
   public async createBrowser(): Promise<Browser> {
     try {
       const headless = !this.debug && process.env.BROWSER_HEADLESS !== "false";
-      return await chromium.launch({ headless });
+      return await chromium.launch({ headless, timeout: 10000 });
     } catch (error) {
       if (error instanceof Error && /executable doesn.t exist|browser not found/i.test(error.message)) {
         const missing = new Error(

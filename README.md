@@ -163,6 +163,16 @@ The text result keeps the title, URL and requested Markdown, HTML or plaintext. 
 
 `fetch_url` also returns `structuredContent` with `requestedUrl`, `finalUrl`, `statusCode`, `statusText`, `success`, `contentType`, `durationMs`, `content`, and an optional `error` with a `type` and `message`. `fetch_urls` returns the same shape for each URL in `structuredContent.results`, in request order. Success means a 2xx response was processed without a fetch error. Fields that require an HTTP response are null when none was received. Transport errors distinguish timeout, DNS, TLS, connection and redirect failures.
 
+### Direct HTTP and browser capacity
+
+Both fetch tools accept `fetchMode`.
+
+- `auto` uses direct HTTP for RSS, Atom and XML feed URLs. It uses Chromium for other URLs and falls back to direct HTTP if Chromium fails or is busy. Each result identifies its `transport` and includes the original browser failure in `fallback` when applicable.
+- `http` uses direct HTTP for every URL and returns feed markup as supplied by the website. Browser-specific options such as `waitUntil` apply to Chromium only. Direct HTTP checks redirect destinations and resolved addresses, follows up to five redirects and caps each response body at 2 MiB.
+- `browser` requires Chromium. It reports a `BROWSER_ERROR` if the browser fails and `RESOURCE_BUSY` if another job is using the browser.
+
+One Chromium job can run at a time, with up to two pages loading concurrently in a batch. The navigation time budget is shared by the batch, including any fallback. Direct HTTP is also bounded to eight active requests across sessions.
+
 Run `npm test` to exercise these cases against local HTTP fixtures with Chromium, including browser identity and overlapping MCP sessions.
 
 ## Tips

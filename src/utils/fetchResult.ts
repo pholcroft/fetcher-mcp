@@ -1,5 +1,11 @@
 import { FetchError, FetchResult } from "../types/index.js";
 
+const errorSchema = {
+  type: "object",
+  properties: { type: { type: "string" }, message: { type: "string" } },
+  required: ["type", "message"],
+};
+
 export const fetchResultSchema = {
   type: "object" as const,
   properties: {
@@ -11,11 +17,9 @@ export const fetchResultSchema = {
     contentType: { type: ["string", "null"] },
     durationMs: { type: "integer", minimum: 0 },
     content: { type: "string" },
-    error: {
-      type: "object",
-      properties: { type: { type: "string" }, message: { type: "string" } },
-      required: ["type", "message"],
-    },
+    error: errorSchema,
+    transport: { type: "string", enum: ["browser", "http"] },
+    fallback: errorSchema,
   },
   required: [
     "requestedUrl", "finalUrl", "statusCode", "statusText", "success",
@@ -49,6 +53,7 @@ export function renderFetchText(result: FetchResult, title: string): string {
   const error = result.error
     ? `<error>${result.error.message.replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</error>`
     : "";
-  const body = [error, result.content].filter(Boolean).join("\n\n");
+  const fallback = result.fallback ? `Direct HTTP fallback: ${result.fallback.message}` : "";
+  const body = [error, fallback, result.content].filter(Boolean).join("\n\n");
   return `Title: ${title}\nURL: ${url}\nContent:\n\n${body}`;
 }
