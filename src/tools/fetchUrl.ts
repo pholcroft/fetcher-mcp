@@ -6,7 +6,7 @@ import { fetchResultSchema, renderFetchText } from "../utils/fetchResult.js";
  */
 export const fetchUrlTool = {
   name: "fetch_url",
-  description: "Retrieve web page content from a specified URL",
+  description: "Retrieve a public URL through the server's home internet connection. Try it as a second option if your usual web fetch is blocked by its network or cannot connect.",
   inputSchema: {
     type: "object",
     properties: {

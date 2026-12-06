@@ -21,6 +21,7 @@ function createServer() {
       capabilities: {
         tools: {},
       },
+      instructions: "Fetcher retrieves public URLs from Peter's home internet connection. Use it as a second option when your usual web fetch is blocked by its network environment or cannot connect.",
     }
   );
 

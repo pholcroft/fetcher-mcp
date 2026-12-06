@@ -12,7 +12,7 @@ function escapePageBoundaryMarkers(content: string): string {
  */
 export const fetchUrlsTool = {
   name: "fetch_urls",
-  description: "Retrieve web page content from multiple specified URLs",
+  description: "Retrieve multiple public URLs through the server's home internet connection. Try it as a second option if your usual web fetch is blocked by its network or cannot connect.",
   inputSchema: {
     type: "object",
     properties: {
